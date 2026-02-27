@@ -1777,9 +1777,17 @@ module FV3GFS_io_mod
     integer :: i, j, k, ix, lsoil, num, nb
     integer :: isc, iec, jsc, jec, npz, nx, ny, ios
 
+    real(kind=kind_phys), parameter:: rad2deg = 180./pi
+    real(kind=kind_phys) :: slat, slon, Lxb_dgr, Lyb_dgr, sst_ij
+
     logical :: ideal_sst = .false.
     real(kind=kind_phys) :: sst_max = 300.
     real(kind=kind_phys) :: sst_min = 271.14 ! -2c --> sea ice
+    real(kind=kind_phys) :: bcen_lon = -50.    ! this is the default domain center hardcoded in "setup_cartesian" in fms 
+    real(kind=kind_phys) :: bcen_lat = 0. 
+    real(kind=kind_phys) :: Lxb = 9e3  ! units = m 
+    real(kind=kind_phys) :: Lyb = 9e3  ! units = m
+    real(kind=kind_phys) :: delta_sst = 0.5  ! k
     integer :: sst_profile = 0
 
     logical :: ideal_land = .false.
@@ -1795,6 +1803,7 @@ module FV3GFS_io_mod
 
     namelist /sfc_prop_override_nml/ &
          ideal_sst, sst_max, sst_profile, & !Aquaplanet SST options
+         bcen_lon, bcen_lat, Lxb, Lyb, delta_sst, sst_min,& ! added for a 2D gaussian SSTA (xychen)
          ideal_land, vegtype, soiltype, & ! idealized soil/veg options
          vegfrac, zorl, stc, smc
 
@@ -1826,6 +1835,24 @@ module FV3GFS_io_mod
                    Sfcprop(nb)%tsfc(ix)   = sst_max
                 case (1) ! symmetric
                    Sfcprop(nb)%tsfc(ix)   = sst_min + (sst_max - sst_min)*Grid(nb)%coslat(ix)
+                case (2) ! a 2D gaussian blob
+                   ! ------- note ------ 
+                   ! due to the complication in getting the lat/lon of the global domain, 
+                   ! I did not init. the blob with the relative location within the domain.
+                   ! Instead, use the absolute location (knowing that lon_cen=-50, and lat_cen=user_specify)     
+                   ! x0 for idealized case (set as -50 in fv_grid_tools.f90)
+                   slon = Grid(nb)%xlon(ix)*rad2deg-360.0 ! in deg
+                   slat = Grid(nb)%xlat(ix)*rad2deg  ! in deg
+                   Lxb_dgr = Lxb/(111e3*Grid(nb)%coslat(ix))  !deg
+                   Lyb_dgr = Lyb / 111e3 
+                   ! set from namelist: delta_sst, sst_max, blob_xrcen, blob_yrcen, Lxb, Lxy
+                   sst_ij = sst_min + delta_sst* exp(-( (slon-bcen_lon)**2.0/(Lxb_dgr**2.0) + &
+                                                  (slat-bcen_lat)**2.0/(Lyb_dgr**2.0) ))
+
+                   Sfcprop(nb)%tsfc(ix) = sst_ij  
+                   ! dev check: 
+                   if (is_master()) write(*, '(2(A,2X, F7.3, 2X))') 'xc check: bcen_lon=', bcen_lon, 'bcen_lat=', bcen_lat
+                   if (is_master().or.(sst_ij>sst_min)) write(*,"(5(F10.2,2X))") Lxb_dgr, Lyb_dgr, slon, slat, sst_ij
                 case default
                    call mpp_error(FATAL, "value of sst_profile not defined.")
              end select
